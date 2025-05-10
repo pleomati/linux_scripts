@@ -1,0 +1,126 @@
+#!/bin/bash
+
+# Konfiguracja
+THREADS=$(nproc)  # Automatyczne wykrywanie liczby dostępnych rdzeni CPU
+DEFAULT_COMPRESSION_THREADS=$(( THREADS > 4 ? THREADS - 2 : 1 ))  # Zostawiamy 2 rdzenie dla systemu
+DEFAULT_ARCHIVE_FORMAT="zip"  # Domyślny format archiwum (zip lub 7z)
+
+# Funkcja sprawdzająca dostępność 7z
+check_7z_installed() {
+    if ! command -v 7z &> /dev/null; then
+        echo "Błąd: Program '7z' nie jest zainstalowany!"
+        echo "Aby go zainstalować, wykonaj:"
+        echo "  sudo apt install p7zip-full"
+        echo "lub dla obsługi RAR:"
+        echo "  sudo apt install p7zip-full p7zip-rar"
+        exit 1
+    fi
+}
+
+# Funkcja do pakowania z wielowątkowością
+compress() {
+    local input="$1"
+    local format="${2:-$DEFAULT_ARCHIVE_FORMAT}"
+    local output_file="${input%/}.${format}"
+    local threads=${3:-$DEFAULT_COMPRESSION_THREADS}
+
+    echo "Pakowanie '$input' do '$output_file' z maksymalną kompresją (wątki: $threads, format: $format)..."
+
+    # Ustawienia kompresji w zależności od formatu
+    local compression_options=""
+    if [ "$format" = "7z" ]; then
+        # Maksymalna kompresja dla formatu 7z
+        compression_options="-m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on"
+    else
+        # Domyślna kompresja dla ZIP
+        compression_options="-mx=9"
+    fi
+
+    if ! 7z a -t$format $compression_options -mmt=$threads "$output_file" "$input"; then
+        echo "Błąd podczas kompresji!" >&2
+        exit 1
+    fi
+
+    echo "Skompresowano pomyślnie: $output_file"
+    echo "Rozmiar archiwum: $(du -h "$output_file" | cut -f1)"
+    echo "Użyty poziom kompresji: $(7z l "$output_file" | grep Method | cut -d' ' -f2)"
+}
+
+# Funkcja do rozpakowania z wielowątkowością
+extract() {
+    local input_file="$1"
+    local output_dir="${input_file%.*}"
+    local threads=${2:-$THREADS}
+
+    # Dla archiwów tar.* tworzymy poprawną nazwę folderu
+    if [[ "$input_file" == *.tar.* ]]; then
+        output_dir="${input_file%.*.*}"
+    fi
+
+    echo "Rozpakowywanie '$input_file' do '$output_dir' (wątki: $threads)..."
+    
+    # Sprawdź czy katalog wyjściowy już istnieje
+    if [ -d "$output_dir" ]; then
+        read -p "Katalog '$output_dir' już istnieje. Nadpisać? [y/N] " response
+        if [[ ! "$response" =~ ^[yY] ]]; then
+            echo "Anulowano przez użytkownika."
+            exit 1
+        fi
+    fi
+
+    if ! 7z x -mmt=$threads "$input_file" -o"$output_dir"; then
+        echo "Błąd podczas rozpakowywania!" >&2
+        exit 1
+    fi
+
+    echo "Rozpakowano pomyślnie do: $output_dir"
+}
+
+# Sprawdź czy 7z jest dostępny
+check_7z_installed
+
+# Sprawdź, czy podano argument
+if [ "$#" -lt 1 ]; then
+    echo "Użycie:"
+    echo "  $0 <plik_lub_katalog> [format] - spakuje do wybranego formatu (domyślnie: $DEFAULT_ARCHIVE_FORMAT)"
+    echo "  $0 <archiwum>          - rozpakuje archiwum (7z, zip, rar, tar, gz, bz2, xz, etc.)"
+    echo ""
+    echo "Opcje:"
+    echo "  format: zip, 7z (dla pakowania)"
+    echo "Opcje środowiskowe:"
+    echo "  COMPRESSION_THREADS    - liczba wątków dla kompresji (domyślnie: $DEFAULT_COMPRESSION_THREADS)"
+    echo "  ARCHIVE_FORMAT         - domyślny format archiwum (domyślnie: $DEFAULT_ARCHIVE_FORMAT)"
+    exit 1
+fi
+
+input="$1"
+format="${2:-${ARCHIVE_FORMAT:-$DEFAULT_ARCHIVE_FORMAT}}"
+
+# Sprawdź, czy plik/katalog istnieje
+if [ ! -e "$input" ]; then
+    echo "Błąd: '$input' nie istnieje!" >&2
+    exit 1
+fi
+
+# Wybierz akcję w zależności od typu pliku
+if [[ -d "$input" ]]; then
+    # Sprawdź poprawność formatu dla kompresji
+    if [[ "$format" != "zip" && "$format" != "7z" ]]; then
+        echo "Nieobsługiwany format archiwum: $format" >&2
+        echo "Obsługiwane formaty dla pakowania: zip, 7z" >&2
+        exit 1
+    fi
+    compress "$input" "$format" "${COMPRESSION_THREADS:-$DEFAULT_COMPRESSION_THREADS}"
+else
+    # Lista obsługiwanych rozszerzeń archiwów
+    supported_extensions=("7z" "zip" "rar" "tar" "gz" "bz2" "xz" "lzh" "arj" "cab" "iso" "deb" "rpm" "dmg")
+    file_extension=$(echo "${input##*.}" | tr '[:upper:]' '[:lower:]')
+    
+    if [[ " ${supported_extensions[*]} " == *" $file_extension "* ]]; then
+        extract "$input" "$THREADS"
+    else
+        echo "Nieobsługiwany format pliku: .$file_extension" >&2
+        echo "Obsługiwane formaty: ${supported_extensions[*]}" >&2
+        exit 1
+    fi
+fi
